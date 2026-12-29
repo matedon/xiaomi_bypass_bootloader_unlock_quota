@@ -26,6 +26,19 @@ The toolchain is built around two main steps:
 
 The scripts can auto-install Python dependencies when missing.
 
+## Basic Usage (macOS)
+
+Install Chrome, Firefox, Python 3 with Tk support, and `tmux` (`brew install tmux`). From the project directory, set up the local environment once:
+
+```bash
+python3 -m venv .venv
+.venv/bin/python -m pip install selenium requests ntplib pytz urllib3 icmplib colorama
+```
+
+Run `python3 AutoStart.py`. The launcher uses `.venv` automatically. Allow macOS to control Terminal when prompted. AutoJobs opens on the left. The account dialog saves your password in **plain text** in `account.txt`; keep it and `token.txt` private.
+
+Chrome and Firefox open one at a time on the right. Leave each browser open until AutoJobs closes it. If prompted, finish sign-in and verification in that browser before clicking OK. Once login succeeds, four interactive Terminal windows open automatically. You can answer prompts directly in each window. Press Ctrl+C in the left AutoJobs window to stop the workers.
+
 ## Basic Usage (Windows)
 
 **Recommended — one-click launch:**
@@ -46,11 +59,11 @@ py AutoStart.py
 ## Main Workflow
 
 1. Run `AutoStart.bat` or `python AutoStart.py`.
-2. `AutoStart.py` opens a new console for `AutoJobs.py`, places it in the left column, then closes the launcher window.
+2. `AutoStart.py` starts `AutoJobs.py` in a new left-column console.
 3. `AutoJobs.py` logs in to `https://c.mi.com/global` in Chrome and Firefox and extracts tokens.
 4. `AutoJobs.py` writes tokens to `token.txt` (4 lines, reused by parallel runs).
 5. Every refresh cycle, `AutoJobs.py` first closes running script windows, then sends best-effort logout requests for the previous Chrome and Firefox browser sessions.
-6. `AutoJobs.py` obtains fresh tokens and starts 4 `NScript.py` windows arranged on the right side in a 2x2 grid.
+6. `AutoJobs.py` obtains fresh tokens and starts 4 `NScript.py` workers in tiled windows.
 7. `NScript.py`:
    - checks account unlock status via Xiaomi API,
    - synchronizes time with NTP servers,
@@ -58,7 +71,7 @@ py AutoStart.py
    - waits for target request moment,
    - sends POST requests to unlock endpoint and prints API response status.
 
-## Window Layout (Windows)
+## Window Layout (macOS and Windows)
 
 The screen is divided into 3 equal columns.
 
@@ -94,7 +107,7 @@ The screen is divided into 3 equal columns.
 - `GetTokens.py`: Windows token extraction and multi-window launcher.
 - `GetTokens for Gnome on Linux by Jenna-66.py`: Linux/GNOME variant of token extraction.
 - `AutoStart.bat`: Windows one-click launcher — detects the Python executable (`py` / `python`) and calls `AutoStart.py`.
-- `AutoStart.py`: bootstrap launcher that starts `AutoJobs.py` in a new dedicated console window and places it in column 1, then closes itself.
+- `AutoStart.py`: bootstrap launcher for `AutoJobs.py` on macOS and Windows.
 - `AutoJobs.py`: main workflow — reads credentials from `account.txt`, auto-logs into Xiaomi Community in Chrome and Firefox, extracts tokens, updates `token.txt`, performs a best-effort pre-refresh logout for previous Chrome/Firefox sessions, and manages 4 `NScript.py` windows.
 - `token.txt`: token storage (one token per line).
 - `timeshift.txt`: per-window timing offset values (milliseconds).

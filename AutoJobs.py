@@ -5,18 +5,22 @@ AutoJobs.py
 2. Logs into Mi Community Global in Chrome and Firefox
 3. Extracts new_bbs_serviceToken and popRunToken cookies
 4. Updates token.txt
-5. Starts NScript.py in 4 separate windows (token rows: 1, 2, 3, 4)
+5. Starts NScript.py in 4 tiled terminals (token rows: 1, 2, 3, 4)
 """
 
 import ctypes
 import os
 import random
+import shutil
 import subprocess
 import sys
 import time
 import urllib.parse
 import urllib.request
 from ctypes import wintypes
+
+if sys.platform == "darwin":
+    import mac_terminal
 
 # Auto-install missing packages.
 _required = ["selenium"]
@@ -28,6 +32,10 @@ for _pkg in _required:
         subprocess.check_call([sys.executable, "-m", "pip", "install", _pkg])
 
 from selenium import webdriver
+from selenium.common.exceptions import (
+    ElementClickInterceptedException, ElementNotInteractableException,
+    InvalidSessionIdException, NoSuchWindowException, StaleElementReferenceException, TimeoutException,
+)
 from selenium.webdriver.chrome.options import Options as ChromeOptions
 from selenium.webdriver.common.by import By
 from selenium.webdriver.firefox.options import Options as FirefoxOptions
@@ -53,6 +61,8 @@ SCRIPT_WIN_TITLES = [f"ScriptWin{i}" for i in range(1, 5)]
 AUTOJOBS_WINDOW_TITLE = "AutoJobsMain"
 
 _CURRENT_SCRIPT_PIDS = []  # wrapper process IDs started by this run
+_MAC_WINDOWS = []
+_TMUX = [shutil.which("tmux"), "-L", f"autojobs-{os.getpid()}"]  # private server for this run
 _LAST_BROWSER_TOKENS = {
     "chrome": {"bbs": None, "pop": None},
     "firefox": {"bbs": None, "pop": None},
@@ -60,6 +70,9 @@ _LAST_BROWSER_TOKENS = {
 
 
 def get_work_area():
+    if sys.platform == "darwin":
+        return mac_terminal.work_area()
+
     user32 = ctypes.windll.user32
     rect = wintypes.RECT()
     user32.SystemParametersInfoW(0x0030, 0, ctypes.byref(rect), 0)  # SPI_GETWORKAREA
@@ -89,6 +102,9 @@ def get_layout_rects():
 
 
 def layout_autojobs_console():
+    if os.name != "nt":
+        return
+
     user32 = ctypes.windll.user32
     kernel32 = ctypes.windll.kernel32
     hwnd = kernel32.GetConsoleWindow()
@@ -176,7 +192,6 @@ def ask_credentials_gui():
         row=2, column=0, columnspan=2, pady=12
     )
 
-    root.protocol("WM_DELETE_WINDOW", lambda: None)
     root.update_idletasks()
     root.deiconify()
     root.lift()
@@ -227,65 +242,48 @@ def read_credentials():
 
 
 def _safe_click(driver, css, timeout=6):
-    """Click element if available and clickable; silently fail otherwise."""
+    def click(d):
+        for element in d.find_elements(By.CSS_SELECTOR, css):
+            if element.is_displayed() and element.is_enabled():
+                d.execute_script("arguments[0].scrollIntoView({block:'center', inline:'center'})", element)
+                element.click()
+                return True
+        return False
+
     try:
-        el = WebDriverWait(driver, timeout).until(EC.element_to_be_clickable((By.CSS_SELECTOR, css)))
-        el.click()
-        return True
-    except Exception:
+        return WebDriverWait(driver, timeout, ignored_exceptions=(
+            ElementClickInterceptedException, ElementNotInteractableException, StaleElementReferenceException,
+        )).until(click)
+    except TimeoutException:
         return False
 
 
-def _wait_ready(driver, extra_ms=300):
-    """Wait for document.readyState == complete, then sleep extra_ms."""
-    try:
-        WebDriverWait(driver, 15).until(
-            lambda d: d.execute_script("return document.readyState") == "complete"
-        )
-    except Exception:
-        pass
-    time.sleep(extra_ms / 1000)
-
-
-def _do_login(driver, username, password, browser_label):
-    """Run full login flow and return (bbs_token, pop_token)."""
-    wait = WebDriverWait(driver, 40)
-    bbs_token = None
-    pop_token = None
-
+def _open_login_form(driver, browser_label):
     print(f"[i] [{browser_label}] Opening: {LOGIN_URL}")
     driver.get(LOGIN_URL)
-    WebDriverWait(driver, 20).until(lambda d: d.current_url != "data:,")
-    _wait_ready(driver)
-    print(f"[i] [{browser_label}] Page loaded: {driver.current_url}")
+    _safe_click(driver, "#truste-consent-button, .acceptAllButtonLower", timeout=2)
+    _safe_click(driver, ".pdynamicbutton .close", timeout=1)
+    # The site uses .login-btn for both Sign in and Sign Up.
+    clicked = _safe_click(driver, ".login-btn:first-of-type", timeout=8)
+    if clicked:
+        print(f"[i] [{browser_label}] Waiting for the Xiaomi sign-in form...")
+        try:
+            return WebDriverWait(driver, 15).until(EC.visibility_of_element_located(
+                (By.CSS_SELECTOR, "input[name='account']")
+            ))
+        except TimeoutException:
+            pass
 
-    if _safe_click(driver, "#truste-consent-button", timeout=5):
-        print(f"[OK] [{browser_label}] Cookie consent accepted (#truste-consent-button).")
-        _wait_ready(driver)
-    elif _safe_click(driver, ".acceptAllButtonLower", timeout=3):
-        print(f"[OK] [{browser_label}] Cookie consent accepted (.acceptAllButtonLower fallback).")
-        _wait_ready(driver)
-    else:
-        print(f"[i] [{browser_label}] Cookie banner did not appear.")
+    show_prompt(
+        f"Sign in ({browser_label})",
+        f"Complete sign-in in {browser_label}, including any verification. Leave the browser open "
+        "on Xiaomi Community, then click OK. If Sign in is off screen, scroll right.",
+    )
+    return None
 
-    if _safe_click(driver, ".pdynamicbutton .close", timeout=5):
-        print(f"[OK] [{browser_label}] Popup closed.")
-        _wait_ready(driver)
-    else:
-        print(f"[i] [{browser_label}] Popup did not appear.")
 
-    if not _safe_click(driver, ".login-btn", timeout=10):
-        print(f"[!] [{browser_label}] .login-btn not found. Manual click required.")
-        show_prompt(
-            f"Login button ({browser_label})",
-            f"Please click the Login button in the {browser_label} window, then press OK.",
-        )
-    else:
-        print(f"[OK] [{browser_label}] Login button clicked.")
-
-    print(f"[i] [{browser_label}] Waiting for login form...")
-    email_field = wait.until(EC.visibility_of_element_located((By.CSS_SELECTOR, "input[name='account']")))
-    print(f"[OK] [{browser_label}] Form loaded.")
+def _submit_login(driver, email_field, username, password, browser_label):
+    wait = WebDriverWait(driver, 40)
 
     email_field.clear()
     email_field.send_keys(username)
@@ -328,16 +326,29 @@ def _do_login(driver, username, password, browser_label):
     else:
         print(f"[OK] [{browser_label}] Sign in submitted.")
 
+
+def _do_login(driver, username, password, browser_label):
+    """Run full login flow and return (bbs_token, pop_token)."""
+    bbs_token = None
+    pop_token = None
+    email_field = _open_login_form(driver, browser_label)
+    if email_field is not None:
+        if urllib.parse.urlsplit(driver.current_url)[:2] != ("https", "account.xiaomi.com"):
+            raise RuntimeError("Unexpected sign-in host; credentials were not entered.")
+        _submit_login(driver, email_field, username, password, browser_label)
     print(f"[i] [{browser_label}] Waiting for successful login...")
 
     def logged_in(d):
-        url = d.current_url
-        return "c.mi.com/global" in url and "login" not in url and "account.xiaomi.com" not in url
+        url = urllib.parse.urlsplit(d.current_url)
+        return (url.hostname == "c.mi.com" and url.path.startswith("/global")
+                and "login" not in url.path and not any(
+                    el.is_displayed() for el in d.find_elements(By.CSS_SELECTOR, ".login-btn")
+                ))
 
     try:
         WebDriverWait(driver, 15).until(logged_in)
-        print(f"[OK] [{browser_label}] Logged in: {driver.current_url}")
-    except Exception:
+        print(f"[OK] [{browser_label}] Logged in.")
+    except TimeoutException:
         print(f"[!] [{browser_label}] Auto login did not finish. reCAPTCHA or 2FA may be required.")
         show_prompt(
             f"Manual verification ({browser_label})",
@@ -347,8 +358,8 @@ def _do_login(driver, username, password, browser_label):
         )
         try:
             WebDriverWait(driver, 180).until(logged_in)
-            print(f"[OK] [{browser_label}] Logged in: {driver.current_url}")
-        except Exception:
+            print(f"[OK] [{browser_label}] Logged in.")
+        except TimeoutException:
             print(f"[ERR] [{browser_label}] Timeout: login failed.")
             return None, None
 
@@ -381,7 +392,6 @@ def _do_login(driver, username, password, browser_label):
 
 def login_chrome(username, password):
     opts = ChromeOptions()
-    opts.add_argument("--no-sandbox")
     opts.add_argument("--disable-dev-shm-usage")
     opts.add_argument("--disable-gpu")
     opts.add_argument("--disable-extensions")
@@ -394,6 +404,9 @@ def login_chrome(username, password):
 
     try:
         return _do_login(driver, username, password, "Chrome")
+    except (InvalidSessionIdException, NoSuchWindowException):
+        print("[ERR] Chrome session ended. Keep the browser open until AutoJobs closes it.")
+        return None, None
     except Exception as e:
         print(f"[ERR] Chrome error: {e}")
         show_prompt("Chrome error", f"Error during Chrome login:\n{e}")
@@ -416,6 +429,9 @@ def login_firefox(username, password):
 
     try:
         return _do_login(driver, username, password, "Firefox")
+    except (InvalidSessionIdException, NoSuchWindowException):
+        print("[ERR] Firefox session ended. Keep the browser open until AutoJobs closes it.")
+        return None, None
     except Exception as e:
         print(f"[ERR] Firefox error: {e}")
         show_prompt("Firefox error", f"Error during Firefox login:\n{e}")
@@ -428,7 +444,13 @@ def login_firefox(username, password):
 
 
 def close_script_windows():
-    """Close Script cmd windows by title (WM_CLOSE), then use PID kill fallback."""
+    """Stop only the worker terminals started by this run on macOS."""
+    if sys.platform == "darwin":
+        # The private server may already be gone if all workers have exited.
+        subprocess.run([*_TMUX, "kill-server"], stderr=subprocess.DEVNULL)
+        mac_terminal.close_windows(_MAC_WINDOWS)
+        _MAC_WINDOWS.clear()
+        return
     user32 = ctypes.windll.user32
     WNDENUMPROC = ctypes.WINFUNCTYPE(ctypes.c_bool, wintypes.HWND, wintypes.LPARAM)
     WM_CLOSE = 0x0010
@@ -484,9 +506,9 @@ def refresh_tokens(username, password):
         return False
 
     if final_bbs:
-        print(f"[OK] Firefox BBS token : {final_bbs[:24]}...")
+        print("[OK] BBS token received.")
     if final_pop:
-        print(f"[OK] Chrome Pop token  : {final_pop[:24]}...")
+        print("[OK] Pop token received.")
 
     write_tokens(final_bbs, final_pop)
     return True
@@ -590,7 +612,7 @@ def _randomized_refresh_interval(base_interval):
 
 
 def countdown_and_refresh(username, password):
-    """20-minute countdown, then refresh tokens and restart 4 script windows."""
+    """Count down, refresh tokens and restart the four workers."""
     base_interval = REFRESH_INTERVAL
     interval = _randomized_refresh_interval(base_interval)
     delta_pct = ((interval - base_interval) / base_interval) * 100 if base_interval else 0.0
@@ -615,7 +637,7 @@ def countdown_and_refresh(username, password):
 
     print("\n[i] Refresh window reached.")
 
-    print("[i] Closing script windows...")
+    print("[i] Stopping workers...")
     close_script_windows()
     time.sleep(1)
 
@@ -625,10 +647,10 @@ def countdown_and_refresh(username, password):
     ok = refresh_tokens(username, password)
 
     if ok:
-        print("[i] Restarting 4 NScript.py windows...")
+        print("[i] Restarting 4 NScript.py workers...")
         launch_scripts()
     else:
-        print("[ERR] Token refresh failed, windows were not restarted.")
+        print("[ERR] Token refresh failed, workers were not restarted.")
 
 
 def write_tokens(firefox_bbs, chrome_pop):
@@ -644,20 +666,22 @@ def write_tokens(firefox_bbs, chrome_pop):
     print(f"[OK] {TOKEN_FILE} updated (4 lines).")
 
 
-def _tile_windows_right_panel_2x2(window_titles):
-    """Place 4 windows as 2x2 inside columns 2 and 3 (right panel)."""
-    user32 = ctypes.windll.user32
-
+def _worker_rects():
     right_x, right_y, right_w, right_h = get_layout_rects()["right_panel"]
     half_w = right_w // 2
     half_h = right_h // 2
 
-    positions = [
+    return [
         (right_x, right_y, half_w, half_h),
         (right_x + half_w, right_y, right_w - half_w, half_h),
         (right_x, right_y + half_h, half_w, right_h - half_h),
         (right_x + half_w, right_y + half_h, right_w - half_w, right_h - half_h),
     ]
+
+
+def _tile_windows_right_panel_2x2(window_titles):
+    user32 = ctypes.windll.user32
+    positions = _worker_rects()
 
     WNDENUMPROC = ctypes.WINFUNCTYPE(ctypes.c_bool, wintypes.HWND, wintypes.LPARAM)
     found = {}
@@ -703,6 +727,19 @@ def _tile_windows_right_panel_2x2(window_titles):
 
 
 def launch_scripts():
+    if sys.platform == "darwin":
+        for row, rect in enumerate(_worker_rects(), 1):
+            name = SCRIPT_WIN_TITLES[row - 1]
+            subprocess.run([
+                *_TMUX, "-f", "/dev/null", "new-session", "-d", "-s", name, "-c", BASE_DIR,
+                sys.executable, SCRIPT_FILE, str(row),
+                ";", "set-option", "-w", "-t", name, "remain-on-exit", "on",
+            ], check=True)
+            window = mac_terminal.open_window([*_TMUX, "attach", "-t", name], rect, BASE_DIR)
+            _MAC_WINDOWS.append(window)
+            print(f"[OK] Worker {row} opened in Terminal.")
+        return
+
     layout_autojobs_console()
 
     py = sys.executable
@@ -739,11 +776,13 @@ def launch_scripts():
 def main():
     if os.name == "nt":
         os.system(f"title {AUTOJOBS_WINDOW_TITLE}")
+    elif sys.platform == "darwin" and not _TMUX[0]:
+        sys.exit("[ERR] Install tmux first: brew install tmux")
 
     layout_autojobs_console()
 
     print("=" * 58)
-    print("  AutoJobs - Token refresher + 4-window launcher")
+    print("  AutoJobs - Token refresher + 4-worker launcher")
     print("=" * 58)
     print()
 
@@ -774,12 +813,12 @@ def main():
 
     print()
     if final_bbs:
-        print(f"[OK] Firefox BBS token : {final_bbs[:24]}...")
+        print("[OK] BBS token received.")
     else:
         print("[-] Firefox BBS token : not found")
 
     if final_pop:
-        print(f"[OK] Chrome Pop token  : {final_pop[:24]}...")
+        print("[OK] Pop token received.")
     else:
         print("[-] Chrome Pop token  : not found")
 
@@ -787,11 +826,14 @@ def main():
     write_tokens(final_bbs, final_pop)
 
     print()
-    print("[i] Starting 4 NScript.py windows...")
-    launch_scripts()
-
-    while True:
-        countdown_and_refresh(username, password)
+    print("[i] Starting 4 NScript.py workers...")
+    try:
+        launch_scripts()
+        while True:
+            countdown_and_refresh(username, password)
+    finally:
+        if sys.platform == "darwin":
+            close_script_windows()
 
 
 if __name__ == "__main__":

@@ -1,8 +1,7 @@
 """
 AutoStart.py bootstrap launcher.
 
-Starts AutoJobs.py in a dedicated console window, places that window in column 1,
-and then closes the current launcher window.
+Runs AutoJobs.py in a dedicated left-column terminal on macOS and Windows.
 """
 
 import ctypes
@@ -115,7 +114,17 @@ def close_current_console_window():
 
 
 def main():
-    print("[i] Starting AutoJobs launcher...")
+    print("[i] Starting AutoJobs launcher...", flush=True)
+    if sys.platform == "darwin":
+        import mac_terminal
+
+        python = os.path.join(BASE_DIR, ".venv", "bin", "python")
+        if not os.path.isfile(python):
+            python = sys.executable
+        x, y, width, height = mac_terminal.work_area()
+        mac_terminal.open_window([python, AUTOJOBS_FILE], (x, y, width // 3, height), BASE_DIR)
+        print("[OK] AutoJobs opened in Terminal. Press Ctrl+C there to stop.")
+        return
     ok = launch_autojobs_window()
     if not ok:
         input("Press Enter to exit...")
