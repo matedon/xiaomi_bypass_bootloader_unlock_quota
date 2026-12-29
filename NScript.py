@@ -55,7 +55,7 @@ col_r = Fore.RED #red
 col_rb = Style.BRIGHT + Fore.RED #bright red
 
 # Version and token number
-token_number = int(input(col_g + f"[Token row number]: " + Fore.RESET))
+token_number = int(sys.argv[1] if len(sys.argv) > 1 else input(col_g + "[Token row number]: " + Fore.RESET))
 os.system('cls' if os.name == 'nt' else 'clear')
 #token_number = 1
 scriptversion = "ARU_FHL_v070425"
